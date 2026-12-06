@@ -1,0 +1,11 @@
+name: llm-playground
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pytorch
+  - datasets  # only needed for prepare_data.py
+  # dev tools
+  - ruff
+  - black
+  - mypy
