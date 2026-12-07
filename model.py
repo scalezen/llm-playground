@@ -9,6 +9,8 @@ D = head size (C // H), V = vocab size
 """
 
 import math
+import re
+from collections import Counter
 from dataclasses import dataclass
 
 import torch
@@ -43,6 +45,52 @@ class CharTokenizer:
 
     def decode(self, ids):
         return "".join(self.itos[int(i)] for i in ids)
+
+
+class WordTokenizer:
+    """Word-level tokenizer: every word or punctuation mark is one token.
+
+    "AAPL|positive|Apple beats estimates\\n"
+        -> ["aapl", "|", "positive", "|", "apple", "beats", "estimates", "\\n"]
+
+    Words seen fewer than min_count times become <unk>, which keeps the
+    vocabulary (and so the embedding table) small. Text is lowercased, and
+    spaces are not stored: decode() puts one space between tokens.
+    """
+
+    UNK = "<unk>"
+    # newline, a run of letters/digits, or any other single character (| $ % ...).
+    PATTERN = re.compile(r"\n|\w+|[^\w\s]")
+
+    def __init__(self, words):
+        self.words = list(words)
+        self.stoi = {w: i for i, w in enumerate(self.words)}
+        self.itos = {i: w for i, w in enumerate(self.words)}
+
+    @classmethod
+    def split(cls, text):
+        return cls.PATTERN.findall(text.lower())
+
+    @classmethod
+    def from_text(cls, text, min_count=3):
+        counts = Counter(cls.split(text))
+        # <unk>, newline and the | separator are always in the vocabulary.
+        specials = [cls.UNK, "\n", "|"]
+        common = sorted(w for w, c in counts.items() if c >= min_count and w not in specials)
+        return cls(specials + common)
+
+    @property
+    def vocab_size(self):
+        return len(self.words)
+
+    def encode(self, s):
+        unk = self.stoi[self.UNK]
+        return [self.stoi.get(w, unk) for w in self.split(s)]
+
+    def decode(self, ids):
+        text = " ".join(self.itos[int(i)] for i in ids)
+        # no spaces around | or newline, so "aapl|positive|" decodes back exactly.
+        return re.sub(r" ?([|\n]) ?", r"\1", text)
 
 
 # Model
