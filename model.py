@@ -76,7 +76,9 @@ class WordTokenizer:
         counts = Counter(cls.split(text))
         # <unk>, newline and the | separator are always in the vocabulary.
         specials = [cls.UNK, "\n", "|"]
-        common = sorted(w for w, c in counts.items() if c >= min_count and w not in specials)
+        common = sorted(
+            w for w, c in counts.items() if c >= min_count and w not in specials
+        )
         return cls(specials + common)
 
     @property

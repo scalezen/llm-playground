@@ -13,7 +13,11 @@ from pathlib import Path
 
 from datasets import load_dataset
 
-LABEL_MAP = {0: "negative", 1: "positive", 2: "neutral"}  # 0=Bearish, 1=Bullish, 2=Neutral
+LABEL_MAP = {
+    0: "negative",
+    1: "positive",
+    2: "neutral",
+}  # 0=Bearish, 1=Bullish, 2=Neutral
 NO_TICKER = "MKT"  # used when a tweet has no $cashtag
 CASHTAG = re.compile(r"\$([A-Z]{1,5})\b")
 URL = re.compile(r"https?://\S+")
