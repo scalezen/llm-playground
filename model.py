@@ -120,3 +120,94 @@ class MLP(nn.Module):
 
     def forward(self, x):
         return self.net(x)
+
+class TransformerBlock(nn.Module):
+    """One transformer block (pre-LayerNorm, residual connections)."""
+
+    def __init__(self, cfg: GPTConfig):
+        super().__init__()
+        raise NotImplementedError("TransformerBlock.__init__")
+    
+    def forward(self, x):
+        raise NotImplementedError("TransformerBlock.forward")
+
+
+
+class TinyGPT(nn.Module):
+    def __init__(self, cfg: GPTConfig):
+        super().__init__()
+        self.cfg = cfg
+        self.tok_emb = nn.Embedding(cfg.vocab_size, cfg.n_embd)  # what the token is
+        self.pos_emb = nn.Embedding(cfg.block_size, cfg.n_embd)  # where it is
+        self.drop = nn.Dropout(cfg.dropout)
+        self.blocks = nn.ModuleList([TransformerBlock(cfg) for _ in range(cfg.n_layer)])
+        self.ln_f = nn.LayerNorm(cfg.n_embd)
+        self.lm_head = nn.Linear(cfg.n_embd, cfg.vocab_size, bias=False)
+
+        # The input embedding and output projection share weights.
+        # Fewer parameters, and usually a bit better on small data.
+        self.lm_head.weight = self.tok_emb.weight
+
+        self.apply(self._init_weights)
+
+    @staticmethod
+    def _init_weights(module):
+        if isinstance(module, nn.Linear):
+            nn.init.normal_(module.weight, mean=0.0, std=0.02)
+            if module.bias is not None:
+                nn.init.zeros_(module.bias)
+        elif isinstance(module, nn.Embedding):
+            nn.init.normal_(module.weight, mean=0.0, std=0.02)
+
+    def num_params(self):
+        return sum(p.numel() for p in self.parameters())
+
+    def forward(self, idx, targets=None):
+        """idx: (B, T) token ids. targets: (B, T) next-token ids, or None."""
+        B, T = idx.shape
+        assert T <= self.cfg.block_size, f"sequence length {T} > block_size"
+
+        pos = torch.arange(T, device=idx.device)                 # (T,)
+        x = self.tok_emb(idx) + self.pos_emb(pos)                # (B, T, C)
+        x = self.drop(x)
+        for block in self.blocks:
+            x = block(x)
+        x = self.ln_f(x)
+        logits = self.lm_head(x)                                 # (B, T, V)
+
+        loss = None
+        if targets is not None:
+            # cross_entropy wants (N, V) logits and (N,) targets.
+            loss = F.cross_entropy(logits.view(-1, logits.size(-1)), targets.view(-1))
+        return logits, loss
+
+    @torch.no_grad()
+    def generate(self, idx, max_new_tokens, temperature=1.0, top_k=None, stop_token=None):
+        """Autoregressively extend idx (B, T) by up to max_new_tokens tokens."""
+        for _ in range(max_new_tokens):
+            idx_cond = idx[:, -self.cfg.block_size:]      # crop to context window
+            logits, _ = self(idx_cond)
+            logits = logits[:, -1, :] / temperature       # only the last position
+            if top_k is not None:
+                v, _ = torch.topk(logits, min(top_k, logits.size(-1)))
+                logits[logits < v[:, [-1]]] = float("-inf")
+            probs = F.softmax(logits, dim=-1)
+            next_id = torch.multinomial(probs, num_samples=1)  # (B, 1)
+            idx = torch.cat([idx, next_id], dim=1)
+            if stop_token is not None and (next_id == stop_token).all():
+                break
+        return idx
+
+    @torch.no_grad()
+    def sequence_logprob(self, ids):
+        """Total log-probability the model assigns to a token sequence (list of ints).
+
+        Used to turn the language model into a classifier: score the same
+        headline with "positive" and with "negative" and see which it prefers.
+        """
+        ids = ids[: self.cfg.block_size + 1]
+        x = torch.tensor(ids[:-1], device=self.lm_head.weight.device).unsqueeze(0)
+        y = torch.tensor(ids[1:], device=x.device).unsqueeze(0)
+        logits, _ = self(x)
+        logp = F.log_softmax(logits, dim=-1)
+        return logp.gather(-1, y.unsqueeze(-1)).sum().item()
