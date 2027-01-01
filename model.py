@@ -94,7 +94,46 @@ class WordTokenizer:
         # no spaces around | or newline, so "aapl|positive|" decodes back exactly.
         return re.sub(r" ?([|\n]) ?", r"\1", text)
 
+class CausalSelfAttention(nn.Module):
+    """Multi-head self-attention where each position may only look backwards."""
 
+    def __init__(self, cfg: GPTConfig):
+        super().__init__()
+        assert cfg.n_embd % cfg.n_head == 0, "n_embd must divide evenly into heads"
+        self.n_head = cfg.n_head
+        self.head_dim = cfg.n_embd // cfg.n_head
+
+        # One linear layer produces queries, keys and values for all heads at once.
+        self.qkv = nn.Linear(cfg.n_embd, 3 * cfg.n_embd)
+        self.proj = nn.Linear(cfg.n_embd, cfg.n_embd)
+        self.attn_drop = nn.Dropout(cfg.dropout)
+        self.resid_drop = nn.Dropout(cfg.dropout)
+
+        # Lower-triangular mask: position t can attend to positions 0..t.
+        # register_buffer = moves with .to(device) but is not a trainable parameter.
+        mask = torch.tril(torch.ones(cfg.block_size, cfg.block_size, dtype=torch.bool))
+        self.register_buffer("mask", mask.view(1, 1, cfg.block_size, cfg.block_size),
+                             persistent=False)
+
+    def forward(self, x):
+        B, T, C = x.shape
+
+        q, k, v = self.qkv(x).split(C, dim=2)                         # 3 x (B, T, C)
+        # Split C into H heads of size D, and move heads next to batch.
+        q = q.view(B, T, self.n_head, self.head_dim).transpose(1, 2)  # (B, H, T, D)
+        k = k.view(B, T, self.n_head, self.head_dim).transpose(1, 2)
+        v = v.view(B, T, self.n_head, self.head_dim).transpose(1, 2)
+
+        # Scaled dot-product attention, by hand.
+        att = (q @ k.transpose(-2, -1)) / math.sqrt(self.head_dim)    # (B, H, T, T)
+        att = att.masked_fill(~self.mask[:, :, :T, :T], float("-inf"))
+        att = F.softmax(att, dim=-1)
+        att = self.attn_drop(att)
+
+        y = att @ v                                                   # (B, H, T, D)
+        y = y.transpose(1, 2).contiguous().view(B, T, C)              # re-join heads
+        return self.resid_drop(self.proj(y))
+    
 # Model
 @dataclass
 class GPTConfig:
@@ -126,11 +165,15 @@ class TransformerBlock(nn.Module):
 
     def __init__(self, cfg: GPTConfig):
         super().__init__()
-        raise NotImplementedError("TransformerBlock.__init__")
-    
-    def forward(self, x):
-        raise NotImplementedError("TransformerBlock.forward")
+        self.ln1 = nn.LayerNorm(cfg.n_embd)
+        self.attn = CausalSelfAttention(cfg)
+        self.ln2 = nn.LayerNorm(cfg.n_embd)
+        self.mlp = MLP(cfg)
 
+    def forward(self, x):
+        x = x + self.attn(self.ln1(x))  # tokens talk to each other
+        x = x + self.mlp(self.ln2(x))   # each token thinks on its own
+        return x
 
 
 class TinyGPT(nn.Module):
